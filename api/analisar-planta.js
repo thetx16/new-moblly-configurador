@@ -44,7 +44,14 @@ module.exports=async function(req,res){
  text:{format:{type:'json_schema',name:'floorplan_v1',strict:true,schema}}
  })});
  const data=await reply.json();
- if(!reply.ok){return send(reply.status===429?429:502,{error:reply.status===429?'Limite ou créditos da OpenAI indisponíveis.':reply.status===401?'Credencial OpenAI inválida ou revogada.':'Não foi possível analisar a planta pela OpenAI.'})}
+ if(!reply.ok){
+ const safeCode=v=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,80}$/.test(v)?v:null;
+ const code=safeCode(data?.error?.code),type=safeCode(data?.error?.type);
+ const messages={insufficient_quota:'Cota da API indisponível. Confira saldo e limites da organização/projeto.',credit_balance_exhausted:'Saldo pré-pago da organização esgotado.',organization_usage_limit_exceeded:'Limite de uso da organização atingido.',organization_spend_limit_exceeded:'Limite de gastos da organização atingido.',project_spend_limit_exceeded:'Limite de gastos do projeto atingido.',api_key_spend_limit_exceeded:'Limite de gastos da chave atingido.',rate_limit_exceeded:'Limite temporário de requisições ou tokens atingido. Aguarde antes de tentar novamente.',model_not_found:'Modelo indisponível para este projeto.',invalid_api_key:'Credencial OpenAI inválida ou revogada.'};
+ const reason=code||type||'unknown';
+ console.warn('floorplan_openai_error',JSON.stringify({status:reply.status,code,type,model:MODEL}));
+ return send(reply.status===429?429:502,{error:(messages[code]||messages[type]||(reply.status===429?'Limite da OpenAI atingido.':reply.status===401?'Credencial OpenAI inválida ou revogada.':'Falha na API OpenAI.'))+' ['+reason+']',code:reason});
+ }
  if(data.status!=='completed')return send(422,{error:'A análise não foi concluída. Tente uma planta mais simples.'});
  const raw=(data.output||[]).flatMap(o=>o.content||[]).find(c=>c.type==='output_text')?.text;
  if(!raw)return send(422,{error:'Não foi possível interpretar a planta.'});
