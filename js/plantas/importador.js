@@ -8,7 +8,7 @@ function message(text){status.textContent=text}
 function reset(){data=null;result.hidden=true;apply.disabled=true;message('')}
 function setBusy(value){busy=value;analyze.disabled=value;sample.disabled=value;file.disabled=value;code.disabled=value;byId('floorplanClose').disabled=value;analyze.textContent=value?'Analisando planta…':'Analisar com IA'}
 function setPreview(){if(previewUrl)URL.revokeObjectURL(previewUrl);previewUrl=null;preview.hidden=true;if(file.files[0]){previewUrl=URL.createObjectURL(file.files[0]);preview.src=previewUrl;preview.hidden=false}}
-open.addEventListener('click',()=>dialog.showModal());
+open.addEventListener('click',()=>{setPreview();dialog.showModal()});
 byId('floorplanClose').addEventListener('click',()=>{if(!busy)dialog.close()});
 dialog.addEventListener('cancel',e=>{if(busy)e.preventDefault()});
 file.addEventListener('change',()=>{reset();setPreview()});
@@ -27,13 +27,14 @@ async function compress(f){
  }finally{URL.revokeObjectURL(url)}
 }
 function showResult(scene,description){
- if(!scene||!Array.isArray(scene.objects))throw Error('Resposta inválida.');
+ if(!scene||!Array.isArray(scene.objects)||scene.version!==2)throw Error('Resposta de planta incompatível.');
+ const geometry=FloorplanGeometry.normalize(scene);scene={...scene,...geometry};
  data=scene;width.value=scene.width_m??'';depth.value=scene.depth_m??'';
  const warnings=byId('floorplanWarnings');warnings.replaceChildren();
  const notes=[scene.scale_source==='dimensionada'?'Medidas lidas na planta; confirme antes de aplicar.':'Escala não confirmada. Informe ou revise as dimensões reais.',...(scene.warnings||[])];
  for(const text of notes){const li=document.createElement('li');li.textContent=text;warnings.append(li)}
- byId('floorplanCount').textContent=scene.objects.length+' peças identificadas · '+description;
- result.hidden=false;apply.disabled=false;
+ byId('floorplanCount').textContent=scene.objects.length+' peças · '+scene.walls.length+' segmentos de parede · '+scene.zones.length+' ambientes · '+description;
+ result.hidden=false;apply.disabled=false;drawMap();
 }
 form.addEventListener('submit',async e=>{
  e.preventDefault();if(busy)return;reset();
@@ -48,29 +49,43 @@ form.addEventListener('submit',async e=>{
   message('Revise as medidas e aplique o ambiente quando estiver pronto.');
  }catch(e){message(e.message||'Não foi possível concluir a análise.')}finally{setBusy(false)}
 });
+function drawMap(){
+ if(!data)return;
+ const canvas=byId('floorplanMap'),ctx=canvas.getContext('2d'),w=width.valueAsNumber||data.width_m||10,d=depth.valueAsNumber||data.depth_m||10;
+ const scale=Math.min((canvas.width-36)/w,(canvas.height-36)/d),ox=(canvas.width-w*scale)/2,oy=(canvas.height-d*scale)/2,P=p=>[ox+p.u*w*scale,oy+p.v*d*scale];
+ ctx.clearRect(0,0,canvas.width,canvas.height);ctx.beginPath();data.outline.forEach((p,i)=>i?ctx.lineTo(...P(p)):ctx.moveTo(...P(p)));ctx.closePath();ctx.fillStyle='#ece1d4';ctx.fill();ctx.strokeStyle='#8c8277';ctx.lineWidth=1;ctx.stroke();
+ ctx.strokeStyle='#45463f';ctx.lineCap='square';for(const wall of data.walls){ctx.lineWidth=Math.max(2,wall.thickness_m*scale);ctx.beginPath();ctx.moveTo(...P(wall.from));ctx.lineTo(...P(wall.to));ctx.stroke()}
+ for(const o of data.objects){if(!models[o.model_id])continue;const m=models[o.model_id],a=P(o);ctx.save();ctx.translate(...a);ctx.rotate(-rad(o.rotation_deg));ctx.fillStyle='#a76d4b99';ctx.fillRect(-m.w*scale/2,-m.d*scale/2,m.w*scale,m.d*scale);ctx.restore()}
+ ctx.fillStyle='#292b26';ctx.font='10px Arial';ctx.textAlign='center';for(const z of data.zones){const a=P(z.center);ctx.fillText(z.label,...a,90)}
+}
+width.addEventListener('input',drawMap);depth.addEventListener('input',drawMap);
 sample.addEventListener('click',()=>{
- reset();showResult({width_m:8,depth_m:6,scale_source:'estimada',objects:[{model_id:0,u:.2,v:.2,rotation_deg:0},{model_id:4,u:.55,v:.45,rotation_deg:0},{model_id:5,u:.76,v:.77,rotation_deg:0},{model_id:6,u:.72,v:.14,rotation_deg:0}],warnings:['Exemplo fictício. Nenhuma imagem foi interpretada e nenhum crédito foi consumido.']},'Demonstração sem IA');
+ const q=(u,v)=>({u,v}),outline=[q(0,0),q(.64,0),q(1,.3),q(1,1),q(.4,1),q(.4,.72),q(0,.72)];
+ const wall=(a,b,kind='interior')=>({from:a,to:b,kind,thickness_m:.15});
+ const walls=outline.map((p,i)=>wall(p,outline[(i+1)%outline.length],'exterior'));
+ walls.push(wall(q(.4,0),q(.4,.30)),wall(q(.4,.43),q(.4,.72)),wall(q(.4,.6),q(.75,.6)),wall(q(.86,.6),q(1,.6)));
+ reset();showResult({version:2,width_m:12,depth_m:10,scale_source:'estimada',outline,walls,zones:[{label:'Reservado',center:q(.2,.35)},{label:'Salão',center:q(.74,.33)},{label:'Bar',center:q(.73,.83)}],objects:[{model_id:0,u:.18,v:.14,rotation_deg:0},{model_id:4,u:.65,v:.39,rotation_deg:0},{model_id:6,u:.72,v:.84,rotation_deg:0}],warnings:['Exemplo fictício: contorno diagonal, divisórias e vãos. Nenhum crédito consumido.']},'Demonstração sem IA');
  message('Exemplo local: confira a integração do JSON com a cena.');
 });
 apply.addEventListener('click',()=>{
  if(busy||!data)return;
  const w=width.valueAsNumber,d=depth.valueAsNumber;
- if(!Number.isFinite(w)||!Number.isFinite(d)||w<3||w>20||d<3||d>20){message('Informe largura e comprimento entre 3 e 20 metros.');return}
- const pieces=[];let omitted=0,adjusted=0;
+ if(!Number.isFinite(w)||!Number.isFinite(d)||w<3||w>40||d<3||d>40){message('Informe largura e comprimento entre 3 e 40 metros.');return}
+ const plan=FloorplanGeometry.normalize(data),r={w,d,plan},pieces=[];let omitted=0,adjusted=0;
  for(const o of data.objects.slice(0,80)){
   if(!Number.isInteger(o.model_id)||!models[o.model_id]||!Number.isFinite(o.u)||!Number.isFinite(o.v)||!Number.isFinite(o.rotation_deg)||o.u<0||o.u>1||o.v<0||o.v>1){omitted++;continue}
-  const m=models[o.model_id],a=rad(o.rotation_deg),ex=(Math.abs(Math.cos(a))*m.w+Math.abs(Math.sin(a))*m.d)/2,ez=(Math.abs(Math.sin(a))*m.w+Math.abs(Math.cos(a))*m.d)/2;
-  if(ex+.12>w/2||ez+.12>d/2){omitted++;continue}
-  let x=(o.u-.5)*w,z=(o.v-.5)*d,xx=clamp(x,-w/2+ex+.12,w/2-ex-.12),zz=clamp(z,-d/2+ez+.12,d/2-ez-.12);
-  if(Math.abs(xx-x)>.001||Math.abs(zz-z)>.001)adjusted++;
-  pieces.push({m:o.model_id,c:4,x:xx,z:zz,a});
+  const m=models[o.model_id],a=rad(o.rotation_deg),x=(o.u-.5)*w,z=(o.v-.5)*d;
+  const pos=nearestPlanPosition(r,m,x,z,a);
+  if(!pos){omitted++;continue}
+  if(Math.hypot(pos.x-x,pos.z-z)>.01)adjusted++;
+  pieces.push({m:o.model_id,c:4,x:pos.x,z:pos.z,a});
  }
- if(!confirm('Substituir o ambiente atual por '+pieces.length+' peças?'+(omitted?' '+omitted+' peças não cabem ou são inválidas.':'')+(adjusted?' '+adjusted+' peças foram ajustadas aos limites.':'')+' Você poderá desfazer com Ctrl+Z.'))return;
+ if(!confirm('Substituir o ambiente atual? '+plan.walls.length+' segmentos de parede e '+pieces.length+' peças.'+(omitted?' '+omitted+' peças não cabem ou são inválidas.':'')+(adjusted?' '+adjusted+' peças tiveram a posição ajustada.':'')+' Você poderá desfazer com Ctrl+Z.'))return;
  historyAction(()=>{
-  closeObjectControls();const r=rooms[room];r.w=round2(w);r.d=round2(d);r.decor=false;r.window=false;
+  closeObjectControls();const r=rooms[room];r.w=round2(w);r.d=round2(d);r.decor=false;r.window=false;r.plan=plan;r.planTall=false;
   items=pieces.map(o=>makeItem(o.m,o.c,o.x,o.z,o.a));selected=0;cachedRoom=-1;setView('iso',true);syncRoomControls();refresh();
  });
- dialog.close();notify('Planta importada · '+pieces.length+' peças');
+ dialog.close();notify('Planta importada · '+plan.walls.length+' paredes · '+pieces.length+' peças');
 });
 dialog.addEventListener('close',()=>{if(previewUrl){URL.revokeObjectURL(previewUrl);previewUrl=null;preview.hidden=true}});
 })();
