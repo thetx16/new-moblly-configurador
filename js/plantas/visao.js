@@ -53,7 +53,7 @@ function fuse(scene,candidates,w,h,geometry){
  const info=(a,b)=>{const p=world(a.from),q=world(a.to),r=world(b.from),s=world(b.to),l=dist(p,q),m=dist(r,s);if(l<.03||m<.03)return null;const dx=(q[0]-p[0])/l,dy=(q[1]-p[1])/l,angle=Math.abs(dx*(s[1]-r[1])-dy*(s[0]-r[0]))/m;const x=(r[0]-p[0])*dx+(r[1]-p[1])*dy,y=(s[0]-p[0])*dx+(s[1]-p[1])*dy;const offset=(Math.abs(dx*(r[1]-p[1])-dy*(r[0]-p[0]))+Math.abs(dx*(s[1]-p[1])-dy*(s[0]-p[0])))/2;const overlap=Math.max(0,Math.min(l,Math.max(x,y))-Math.max(0,Math.min(x,y)));return {l,m,angle,offset,overlap}};
  const used=new Set();
  for(const wall of walls){
-  let best=null;for(const c of local){const z=info(wall,c);if(!z||z.angle>.15||z.offset>Math.max(.28,Math.min(w,h)*.025)||z.overlap<.58*Math.min(z.l,z.m))continue;
+  let best=null;for(const c of local){const z=info(wall,c);if(!z||z.angle>.15||z.offset>Math.max(wall.candidate_id===c.id?.45:.28,Math.min(w,h)*.025)||z.overlap<.58*Math.min(z.l,z.m))continue;
    // Do not replace a short wall with a long line that could close a door.
    if(z.m/z.l>1.5||z.m/z.l<.55)continue;const score=z.offset+z.angle*2+Math.abs(z.l-z.m)*.2-(wall.candidate_id===c.id?.12:0);if(!best||score<best.score)best={c,score}}
   if(best){const c=best.c;const cf=world(c.from),ct=world(c.to),p=world(wall.from),q=world(wall.to);
