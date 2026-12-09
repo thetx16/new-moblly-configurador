@@ -3,16 +3,36 @@
 if(sharedMode)return;
 const byId=id=>document.getElementById(id);
 const open=byId('floorplanOpen'),dialog=byId('floorplanDialog'),form=byId('floorplanForm'),file=byId('floorplanFile'),code=byId('floorplanCode'),status=byId('floorplanStatus'),preview=byId('floorplanPreview'),analyze=byId('floorplanAnalyze'),sample=byId('floorplanSample'),entry=byId('floorplanEntry'),experience=byId('floorplanExperience'),loadingMessage=byId('fpLoadingMessage'),stages=[...byId('fpLoadingStages').querySelectorAll('li')];
-let data=null,busy=false,previewUrl=null,sourceImage=null;
+const taskTitle=byId('fpTaskTitle'),taskTag=byId('fpTaskTag'),taskTopics=byId('fpTaskTopics'),phaseRail=[...dialog.querySelectorAll('[data-progress-stage]')];
+let data=null,busy=false,previewUrl=null,sourceImage=null,taskTimer=null,taskPhase=-1,taskIndex=0;
+const narratives=[
+ {tag:'LEITURA',topics:[['Preparando a imagem','Organizando a imagem para a leitura espacial.'],['Reconhecendo o desenho','Buscando linhas, contornos e proporções da planta.']]},
+ {tag:'ANÁLISE IA',topics:[['Interpretando o ambiente','Nossa inteligência está analisando a planta enviada.'],['Estrutura arquitetônica','A análise considera o perímetro, as paredes e os recortes do espaço.'],['Dimensões e proporções','A escala e as referências visuais orientam as medidas do projeto.'],['Divisórias e passagens','A interpretação considera a distribuição das paredes e dos acessos.'],['Organização dos ambientes','A leitura espacial considera os cômodos e as áreas de circulação.'],['Mobiliário e composição','Os elementos reconhecidos são relacionados ao catálogo New Moblly.'],['Refinamento espacial','A análise integra as informações disponíveis para reconstruir o ambiente.']]},
+ {tag:'CONSTRUÇÃO',topics:[['Organizando a geometria','Preparando as coordenadas e os elementos do ambiente.'],['Montando a cena 3D','Construindo paredes e posicionando os elementos identificados.'],['Revelando seu projeto','Preparando a visualização interativa do espaço.']]}
+];
+function stopNarrative(){if(taskTimer!==null){clearInterval(taskTimer);taskTimer=null}}
+function renderTopic(index,detail){
+ const group=narratives[taskPhase],topic=group.topics[index];taskIndex=index;
+ for(const el of [taskTitle,loadingMessage])el.classList.remove('fp-task-enter');
+ taskTitle.textContent=topic[0];loadingMessage.textContent=detail||topic[1];taskTag.textContent=group.tag;
+ taskTopics.replaceChildren(...group.topics.map((_,i)=>{const dot=document.createElement('i');dot.classList.toggle('is-current',i===index);return dot}));
+ // Restart the short entrance animation, without forcing layout on every frame.
+ void taskTitle.offsetWidth;
+ taskTitle.classList.add('fp-task-enter');loadingMessage.classList.add('fp-task-enter');
+}
 try{code.value=sessionStorage.getItem('nm_floorplan_test_code')||''}catch{}
 function message(text){status.textContent=text}
 function reset(){data=null;sourceImage=null;message('')}
-function stage(index,text){
- loadingMessage.textContent=text;
+function stage(index,text,topic=0){
+ stopNarrative();taskPhase=index;
  stages.forEach((el,i)=>{el.classList.toggle('is-active',i===index);el.classList.toggle('is-done',i<index);if(i===index)el.setAttribute('aria-current','step');else el.removeAttribute('aria-current')});
+ phaseRail.forEach((el,i)=>{el.classList.toggle('is-active',i===index);el.classList.toggle('is-done',i<index)});
+ renderTopic(topic,text);
+ // The API exposes one response, not per-task progress. Rotate explanatory topics only while it is pending.
+ if(index===1)taskTimer=setInterval(()=>{if(busy&&taskPhase===1&&!document.hidden)renderTopic((taskIndex+1)%narratives[1].topics.length)},4200);
 }
 function setBusy(value){
- busy=value;analyze.disabled=value;sample.disabled=value;file.disabled=value;code.disabled=value;byId('floorplanClose').disabled=value;
+ busy=value;if(!value){stopNarrative();taskPhase=-1}analyze.disabled=value;sample.disabled=value;file.disabled=value;code.disabled=value;byId('floorplanClose').disabled=value;
  dialog.classList.toggle('fp-processing',value);dialog.classList.remove('fp-reveal');entry.hidden=value;experience.hidden=!value;
  dialog.setAttribute('aria-labelledby',value?'fpLoadingTitle':'floorplanTitle');
  if(value){stage(0,'Preparando sua planta para interpretação.');dialog.scrollTop=0;byId('fpLoadingTitle').focus({preventScroll:true})}
@@ -49,7 +69,7 @@ async function compress(f){
   if(out.length>2100000)out=c.toDataURL('image/jpeg',.94);
   if(out.length>2100000)out=c.toDataURL('image/jpeg',.82);
   if(out.length>2100000)throw Error('Imagem muito grande. Reduza a resolução e tente novamente.');
-  stage(0,'Lendo o desenho e reconhecendo linhas, paredes e proporções.');
+  stage(0,'Lendo o desenho e reconhecendo linhas, paredes e proporções.',1);
   const candidates=await localVision(c);return {image:out,width:c.width,height:c.height,candidates};
  }finally{URL.revokeObjectURL(url)}
 }
@@ -67,9 +87,9 @@ form.addEventListener('submit',async e=>{
   sourceImage=payload.image;stage(1,payload.candidates.length?'Nossa IA está interpretando o espaço a partir de '+payload.candidates.length+' segmentos candidatos.':'Nossa IA está interpretando a arquitetura, os ambientes e o mobiliário.');
   const response=await fetch('/api/analisar-planta',{method:'POST',headers:{'Content-Type':'application/json','x-floorplan-code':code.value.trim()},body:JSON.stringify(payload),cache:'no-store'});
   const body=await response.json();if(!response.ok)throw Error(body.error||'Falha na análise.');
-  stage(2,'Montando o ambiente, posicionando paredes e mobiliário em 3D.');await nextPaint();acceptScene({...body.scene,usage:body.usage});
+  stage(2,'Organizando as dimensões, paredes e elementos recebidos.');await nextPaint();acceptScene({...body.scene,usage:body.usage});
   try{sessionStorage.setItem('nm_floorplan_test_code',code.value.trim())}catch{}
-  const notice=applyScene();await revealScene();notify(notice);
+  renderTopic(1);await nextPaint();const notice=applyScene();renderTopic(2);await revealScene();notify(notice);
  }catch(e){message(e.message||'Não foi possível concluir a análise.')}finally{setBusy(false);if(dialog.open)analyze.focus({preventScroll:true})}
 });
 sample.addEventListener('click',async()=>{if(busy)return;reset();setBusy(true);stage(2,'Montando uma demonstração local, sem utilizar créditos de IA.');try{await nextPaint();
@@ -78,7 +98,7 @@ sample.addEventListener('click',async()=>{if(busy)return;reset();setBusy(true);s
  const walls=outline.map((p,i)=>wall(p,outline[(i+1)%outline.length],'exterior'));
  walls.push(wall(q(.4,0),q(.4,.30)),wall(q(.4,.43),q(.4,.72)),wall(q(.4,.6),q(.75,.6)),wall(q(.86,.6),q(1,.6)));
  acceptScene({version:2,width_m:12,depth_m:10,scale_source:'estimada',outline,walls,zones:[{label:'Reservado',center:q(.2,.35)},{label:'Salão',center:q(.74,.33)},{label:'Bar',center:q(.73,.83)}],objects:[{model_id:0,u:.18,v:.14,rotation_deg:0},{model_id:4,u:.65,v:.39,rotation_deg:0},{model_id:6,u:.72,v:.84,rotation_deg:0}],warnings:['Exemplo fictício: contorno diagonal, divisórias e vãos. Nenhum crédito consumido.']});
- const notice=applyScene();await revealScene();notify(notice);
+ renderTopic(1);await nextPaint();const notice=applyScene();renderTopic(2);await revealScene();notify(notice);
  }catch(e){message(e.message||'Não foi possível montar a demonstração.')}finally{setBusy(false);if(dialog.open)sample.focus({preventScroll:true})}
 });
 function applyScene(){
@@ -101,5 +121,5 @@ function applyScene(){
  });
  return 'Ambiente criado · '+plan.walls.length+' paredes · '+pieces.length+' peças';
 }
-dialog.addEventListener('close',()=>{if(previewUrl){URL.revokeObjectURL(previewUrl);previewUrl=null;preview.hidden=true}});
+dialog.addEventListener('close',()=>{stopNarrative();if(previewUrl){URL.revokeObjectURL(previewUrl);previewUrl=null;preview.hidden=true}});
 })();
