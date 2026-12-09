@@ -491,4 +491,4 @@ async function loadSharedScene(){document.body.classList.add('share-loading');co
 
 $('planWallsToggle').onclick=()=>{if(rooms[room].plan)historyAction(()=>{rooms[room].planTall=!rooms[room].planTall;cachedRoom=-1;refresh()})};$('planExport').onclick=()=>{if(!rooms[room].plan)return;const r=rooms[room],blob=new Blob([JSON.stringify({version:2,room,settings:{w:r.w,d:r.d,h:r.h,wall:r.wall,floor:r.floor},plan:r.plan,items:items.map(({m,c,x,z,a})=>({m,c,x,z,a}))},null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='new-moblly-planta.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
 newRoom(0);syncUndoButton();if(ready){if(!sharedMode&&!matchMedia('(prefers-reduced-motion: reduce)').matches){yaw=1.12;pitch=.47;zoom=.88;setView('iso')}requestAnimationFrame(render)}if(sharedMode)loadSharedScene();
-</script><script src="/js/plantas/importador.js?v=4"></script></body></html>
+</script><script src="/js/plantas/importador.js?v=5"></script></body></html>
