@@ -29,11 +29,44 @@ function triangulate(raw){
  }out.push(indices.map(i=>p[i]));return out;
 }
 function contains(p,q){let inside=false;for(let i=0,j=p.length-1;i<p.length;j=i++){const a=p[i],b=p[j];if(Math.abs(cross(a,b,q))<eps&&q.u>=Math.min(a.u,b.u)-eps&&q.u<=Math.max(a.u,b.u)+eps&&q.v>=Math.min(a.v,b.v)-eps&&q.v<=Math.max(a.v,b.v)+eps)return true;if((a.v>q.v)!==(b.v>q.v)&&q.u<(b.u-a.u)*(q.v-a.v)/(b.v-a.v)+a.u)inside=!inside}return inside}
+// Recover minor model coordinate errors without losing usable architecture.
+const cleanPoint=p=>p&&Number.isFinite(p.u)&&Number.isFinite(p.v)?{u:Math.max(0,Math.min(1,p.u)),v:Math.max(0,Math.min(1,p.v))}:null;
+function hull(points){
+ const p=[...new Map(points.map(q=>[q.u.toFixed(5)+','+q.v.toFixed(5),q])).values()].sort((a,b)=>a.u-b.u||a.v-b.v);
+ if(p.length<3)return null;
+ const half=list=>{const h=[];for(const q of list){while(h.length>=2&&cross(h.at(-2),h.at(-1),q)<=eps)h.pop();h.push(q)}return h};
+ return polygon([...half(p).slice(0,-1),...half(p.slice().reverse()).slice(0,-1)]);
+}
+function recoverOutline(raw,walls){
+ const points=(Array.isArray(raw)?raw:[]).map(cleanPoint).filter(Boolean).slice(0,100);
+ let p=[];for(const q of points)if(!p.some(t=>dist(t,q)<.0002))p.push(q);
+ let valid=polygon(p);if(valid&&triangulate(valid))return {outline:valid,recovery:points.length!==p.length?'simplificado':'original'};
+ for(let step=0;step<100;step++){let changed=false;
+  for(let i=0;i<p.length&&!changed;i++)for(let j=i+2;j<p.length;j++){
+   if(i===0&&j===p.length-1)continue;
+   const a=p[i],b=p[(i+1)%p.length],c=p[j],d=p[(j+1)%p.length];
+   if(cross(a,b,c)*cross(a,b,d)<-eps*eps&&cross(c,d,a)*cross(c,d,b)<-eps*eps){p.splice(i+1,j-i,...p.slice(i+1,j+1).reverse());changed=true;break}
+  }
+  if(!changed)break;
+ }
+ valid=polygon(p);if(valid&&triangulate(valid))return {outline:valid,recovery:'corrigido'};
+ const outer=walls.filter(w=>w.kind==='exterior').flatMap(w=>[w.from,w.to]);
+ valid=hull([...p,...outer].slice(0,400));if(valid&&triangulate(valid))return {outline:valid,recovery:'envoltoria'};
+ valid=hull(walls.flatMap(w=>[w.from,w.to]).slice(0,400));if(valid&&triangulate(valid))return {outline:valid,recovery:'envoltoria'};
+ return {outline:[{u:0,v:0},{u:1,v:0},{u:1,v:1},{u:0,v:1}],recovery:'retangular'};
+}
 function normalize(raw){
- const outline=polygon(raw?.outline);if(!outline||!triangulate(outline))throw Error('O contorno identificado está incompleto ou cruzado. Não é seguro criar a cena.');
- const walls=(Array.isArray(raw.walls)?raw.walls:[]).slice(0,200).filter(w=>point(w?.from)&&point(w?.to)&&dist(w.from,w.to)>.003&&contains(outline,w.from)&&contains(outline,w.to)&&contains(outline,{u:(w.from.u+w.to.u)/2,v:(w.from.v+w.to.v)/2})).map(w=>({from:{u:w.from.u,v:w.from.v},to:{u:w.to.u,v:w.to.v},kind:w.kind==='exterior'?'exterior':'interior',thickness_m:Math.min(.45,Math.max(.08,Number.isFinite(w.thickness_m)?w.thickness_m:.15))}));
- const zones=(Array.isArray(raw.zones)?raw.zones:[]).slice(0,40).filter(z=>point(z?.center)&&contains(outline,z.center)&&typeof z.label==='string').map(z=>({label:z.label.slice(0,80),center:{u:z.center.u,v:z.center.v}}));
- return {outline,walls,zones};
+ const all=(Array.isArray(raw?.walls)?raw.walls:[]).slice(0,240).flatMap(w=>{
+  const from=cleanPoint(w?.from),to=cleanPoint(w?.to);if(!from||!to||dist(from,to)<.002)return [];
+  return [{from,to,kind:w.kind==='exterior'?'exterior':'interior',thickness_m:Math.min(.45,Math.max(.08,Number.isFinite(w.thickness_m)?w.thickness_m:.15))}];
+ });
+ const {outline,recovery}=recoverOutline(raw?.outline,all);
+ const walls=[],seen=new Set();
+ for(const w of all){const a=w.from,b=w.to,dx=b.u-a.u,dy=b.v-a.v,ts=[0,1];for(let i=0;i<outline.length;i++){const c=outline[i],d=outline[(i+1)%outline.length],ex=d.u-c.u,ey=d.v-c.v,det=dx*ey-dy*ex;if(Math.abs(det)<eps)continue;const u=((c.u-a.u)*ey-(c.v-a.v)*ex)/det,v=((c.u-a.u)*dy-(c.v-a.v)*dx)/det;if(u>eps&&u<1-eps&&v>=-eps&&v<=1+eps)ts.push(u)}
+  ts.sort((a,b)=>a-b);const at=t=>cleanPoint({u:a.u+t*dx,v:a.v+t*dy});for(let i=1;i<ts.length;i++){const from=at(ts[i-1]),to=at(ts[i]);if(dist(from,to)<.002||!contains(outline,at((ts[i]+ts[i-1])/2)))continue;const key=[from,to].map(q=>q.u.toFixed(4)+','+q.v.toFixed(4)).sort().join('|');if(seen.has(key))continue;seen.add(key);walls.push({...w,from,to})}
+ }
+ const zones=(Array.isArray(raw?.zones)?raw.zones:[]).slice(0,40).flatMap(z=>{const center=cleanPoint(z?.center);return center&&contains(outline,center)&&typeof z.label==='string'?[{label:z.label.slice(0,80),center}]:[]});
+ return {outline,walls:walls.slice(0,240),zones,recovery:raw?.recovery&&recovery==='original'?raw.recovery:recovery};
 }
 const world=(p,r)=>[(p.u-.5)*r.w,(p.v-.5)*r.d];
 function fits(plan,r,m,x,z,a){
