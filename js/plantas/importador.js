@@ -16,7 +16,7 @@ file.addEventListener('change',()=>{reset();setPreview();if(file.files[0]&&code.
 function localVision(c){
  return new Promise(resolve=>{let worker,timer,done=false;
  const finish=value=>{if(done)return;done=true;clearTimeout(timer);if(worker)worker.terminate();resolve(Array.isArray(value)?value:[])};
- try{worker=new Worker('/js/plantas/visao-worker.js?v=1');worker.onmessage=e=>finish(e.data?.candidates);worker.onerror=()=>finish([]);timer=setTimeout(()=>finish([]),12000);
+ try{worker=new Worker('/js/plantas/visao-worker.js?v=2');worker.onmessage=e=>finish(e.data?.candidates);worker.onerror=()=>finish([]);timer=setTimeout(()=>finish([]),12000);
  const pixels=c.getContext('2d').getImageData(0,0,c.width,c.height).data;worker.postMessage({pixels:pixels.buffer,width:c.width,height:c.height},[pixels.buffer]);
  }catch{finish([])}
  });
