@@ -34,13 +34,15 @@ function resolveDimensions(x,imageWidth,imageHeight){
  return {w:Math.round(Math.max(3,Math.min(40,w))*100)/100,d:Math.round(Math.max(3,Math.min(40,d))*100)/100,source,warnings};
 }
 function validate(x,imageWidth,imageHeight){
- if(!x||x.is_floorplan!==true)throw new Error('A imagem não foi identificada como planta baixa.');
+ if(!x||typeof x!=='object')throw new Error('Resposta da IA inválida.');
+ const structuralEvidence=Array.isArray(x.walls)&&x.walls.filter(w=>w?.from&&w?.to&&finite(w.from.u)&&finite(w.from.v)&&finite(w.to.u)&&finite(w.to.v)&&Math.hypot(w.to.u-w.from.u,w.to.v-w.from.v)>.015).length>=3;
+ if(x.is_floorplan!==true&&!structuralEvidence)throw new Error('A imagem não foi identificada como planta baixa.');
  const {w,d,source,warnings:scaleWarnings}=resolveDimensions(x,imageWidth,imageHeight);
  x.objects=Array.isArray(x.objects)?x.objects.slice(0,80):[];
  const objects=x.objects.filter(o=>o&&Number.isInteger(o.model_id)&&CATALOG.some(m=>m[0]===o.model_id)&&finite(o.u)&&finite(o.v)&&o.u>=0&&o.u<=1&&o.v>=0&&o.v<=1&&finite(o.rotation_deg)).map(o=>({model_id:o.model_id,u:o.u,v:o.v,rotation_deg:((o.rotation_deg%360)+360)%360}));
  const warnings=Array.isArray(x.warnings)?x.warnings.filter(s=>typeof s==='string').slice(0,8).map(s=>s.slice(0,240)):[];
  if(objects.length!==x.objects.length)warnings.push('Alguns objetos não tinham coordenadas válidas e foram omitidos.');
- warnings.push(...scaleWarnings);
+ warnings.push(...scaleWarnings);if(x.is_floorplan!==true)warnings.push('Classificação incerta; estrutura arquitetônica aproveitada para visualização preliminar.');
  const plan=geometry.normalize(x);if(plan.recovery!=='original')warnings.push('Contorno reconstruído automaticamente: '+plan.recovery+'.');if(plan.walls.length<(x.walls||[]).length)warnings.push('Segmentos inconsistentes foram ajustados ou omitidos.');if(!plan.walls.length)warnings.push('Divisórias não identificadas; exibindo apenas o contorno disponível.');return {version:2,...plan,width_m:w,depth_m:d,scale_source:source,objects,warnings};
 }
 module.exports=async function(req,res){
