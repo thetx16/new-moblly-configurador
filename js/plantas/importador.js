@@ -2,12 +2,28 @@
 (function(){
 if(sharedMode)return;
 const byId=id=>document.getElementById(id);
-const open=byId('floorplanOpen'),dialog=byId('floorplanDialog'),form=byId('floorplanForm'),file=byId('floorplanFile'),code=byId('floorplanCode'),status=byId('floorplanStatus'),result=byId('floorplanResult'),preview=byId('floorplanPreview'),analyze=byId('floorplanAnalyze'),apply=byId('floorplanApply'),sample=byId('floorplanSample'),width=byId('floorplanWidth'),depth=byId('floorplanDepth');
+const open=byId('floorplanOpen'),dialog=byId('floorplanDialog'),form=byId('floorplanForm'),file=byId('floorplanFile'),code=byId('floorplanCode'),status=byId('floorplanStatus'),preview=byId('floorplanPreview'),analyze=byId('floorplanAnalyze'),sample=byId('floorplanSample'),entry=byId('floorplanEntry'),experience=byId('floorplanExperience'),loadingMessage=byId('fpLoadingMessage'),stages=[...byId('fpLoadingStages').querySelectorAll('li')];
 let data=null,busy=false,previewUrl=null,sourceImage=null;
 try{code.value=sessionStorage.getItem('nm_floorplan_test_code')||''}catch{}
 function message(text){status.textContent=text}
-function reset(){data=null;sourceImage=null;result.hidden=true;apply.disabled=true;message('')}
-function setBusy(value){busy=value;analyze.disabled=value;sample.disabled=value;file.disabled=value;code.disabled=value;byId('floorplanClose').disabled=value;analyze.textContent=value?'Analisando planta…':'Analisar com IA'}
+function reset(){data=null;sourceImage=null;message('')}
+function stage(index,text){
+ loadingMessage.textContent=text;
+ stages.forEach((el,i)=>{el.classList.toggle('is-active',i===index);el.classList.toggle('is-done',i<index);if(i===index)el.setAttribute('aria-current','step');else el.removeAttribute('aria-current')});
+}
+function setBusy(value){
+ busy=value;analyze.disabled=value;sample.disabled=value;file.disabled=value;code.disabled=value;byId('floorplanClose').disabled=value;
+ dialog.classList.toggle('fp-processing',value);dialog.classList.remove('fp-reveal');entry.hidden=value;experience.hidden=!value;
+ dialog.setAttribute('aria-labelledby',value?'fpLoadingTitle':'floorplanTitle');
+ if(value){stage(0,'Preparando sua planta para interpretação.');dialog.scrollTop=0;byId('fpLoadingTitle').focus({preventScroll:true})}
+}
+function nextPaint(){return new Promise(resolve=>{let done=false;const finish=()=>{if(!done){done=true;resolve()}};requestAnimationFrame(()=>requestAnimationFrame(finish));setTimeout(finish,180)})}
+async function revealScene(){
+ // Let the actual renderer paint before dismissing the overlay; no artificial progress or analysis delay.
+ await nextPaint();
+ if(!matchMedia('(prefers-reduced-motion: reduce)').matches&&!document.hidden){dialog.classList.add('fp-reveal');await new Promise(resolve=>setTimeout(resolve,230))}
+ dialog.close();open.focus({preventScroll:true});
+}
 function setPreview(){if(previewUrl)URL.revokeObjectURL(previewUrl);previewUrl=null;preview.hidden=true;if(file.files[0]){previewUrl=URL.createObjectURL(file.files[0]);preview.src=previewUrl;preview.hidden=false}}
 open.addEventListener('click',()=>{setPreview();dialog.showModal()});
 byId('floorplanClose').addEventListener('click',()=>{if(!busy)dialog.close()});
@@ -33,51 +49,37 @@ async function compress(f){
   if(out.length>2100000)out=c.toDataURL('image/jpeg',.94);
   if(out.length>2100000)out=c.toDataURL('image/jpeg',.82);
   if(out.length>2100000)throw Error('Imagem muito grande. Reduza a resolução e tente novamente.');
-  message('Detectando paredes diretamente na imagem…');
+  stage(0,'Lendo o desenho e reconhecendo linhas, paredes e proporções.');
   const candidates=await localVision(c);return {image:out,width:c.width,height:c.height,candidates};
  }finally{URL.revokeObjectURL(url)}
 }
-function showResult(scene,description){
+function acceptScene(scene){
  if(!scene||!Array.isArray(scene.objects)||scene.version!==2)throw Error('Resposta de planta incompatível.');
- const geometry=FloorplanGeometry.normalize(scene);scene={...scene,...geometry};
- data=scene;width.value=scene.width_m??'';depth.value=scene.depth_m??'';
- const warnings=byId('floorplanWarnings');warnings.replaceChildren();
- const notes=[scene.scale_source==='dimensionada'?'Escala informada pela leitura da planta.':'Escala estimada automaticamente.',...(scene.warnings||[])];
- for(const text of notes){const li=document.createElement('li');li.textContent=text;warnings.append(li)}
- byId('floorplanCount').textContent=scene.objects.length+' peças · '+scene.walls.length+' segmentos de parede · '+scene.zones.length+' ambientes · '+description;
- result.hidden=false;apply.disabled=false;drawMap();
+ const geometry=FloorplanGeometry.normalize(scene);data={...scene,...geometry};
 }
 form.addEventListener('submit',async e=>{
  e.preventDefault();if(busy)return;reset();
- if(!code.value.trim()){message('Informe o código de acesso do teste.');return}
+ if(!file.files[0]){message('Selecione uma imagem de planta baixa.');file.focus();return}
+ if(!code.value.trim()){message('Informe o código de acesso do teste.');code.focus();return}
  setBusy(true);
  try{
-  const payload=await compress(file.files[0]);
-  sourceImage=payload.image;message('Interpretando a planta e refinando '+payload.candidates.length+' segmentos candidatos…');
+  await nextPaint();const payload=await compress(file.files[0]);
+  sourceImage=payload.image;stage(1,payload.candidates.length?'Nossa IA está interpretando o espaço a partir de '+payload.candidates.length+' segmentos candidatos.':'Nossa IA está interpretando a arquitetura, os ambientes e o mobiliário.');
   const response=await fetch('/api/analisar-planta',{method:'POST',headers:{'Content-Type':'application/json','x-floorplan-code':code.value.trim()},body:JSON.stringify(payload),cache:'no-store'});
   const body=await response.json();if(!response.ok)throw Error(body.error||'Falha na análise.');
-  showResult({...body.scene,usage:body.usage},body.cached?'Resultado em cache':'IA · '+(body.usage?.input_tokens??0)+' tokens de entrada / '+(body.usage?.output_tokens??0)+' de saída');
+  stage(2,'Montando o ambiente, posicionando paredes e mobiliário em 3D.');await nextPaint();acceptScene({...body.scene,usage:body.usage});
   try{sessionStorage.setItem('nm_floorplan_test_code',code.value.trim())}catch{}
-  applyScene();
- }catch(e){message(e.message||'Não foi possível concluir a análise.')}finally{setBusy(false)}
+  const notice=applyScene();await revealScene();notify(notice);
+ }catch(e){message(e.message||'Não foi possível concluir a análise.')}finally{setBusy(false);if(dialog.open)analyze.focus({preventScroll:true})}
 });
-function drawMap(){
- if(!data)return;
- const canvas=byId('floorplanMap'),ctx=canvas.getContext('2d'),w=width.valueAsNumber||data.width_m||10,d=depth.valueAsNumber||data.depth_m||10;
- const scale=Math.min((canvas.width-36)/w,(canvas.height-36)/d),ox=(canvas.width-w*scale)/2,oy=(canvas.height-d*scale)/2,P=p=>[ox+p.u*w*scale,oy+p.v*d*scale];
- ctx.clearRect(0,0,canvas.width,canvas.height);ctx.beginPath();data.outline.forEach((p,i)=>i?ctx.lineTo(...P(p)):ctx.moveTo(...P(p)));ctx.closePath();ctx.fillStyle='#ece1d4';ctx.fill();ctx.strokeStyle='#8c8277';ctx.lineWidth=1;ctx.stroke();
- ctx.strokeStyle='#45463f';ctx.lineCap='square';for(const wall of data.walls){ctx.lineWidth=Math.max(2,wall.thickness_m*scale);ctx.beginPath();ctx.moveTo(...P(wall.from));ctx.lineTo(...P(wall.to));ctx.stroke()}
- for(const o of data.objects){if(!models[o.model_id])continue;const m=models[o.model_id],a=P(o);ctx.save();ctx.translate(...a);ctx.rotate(-rad(o.rotation_deg));ctx.fillStyle='#a76d4b99';ctx.fillRect(-m.w*scale/2,-m.d*scale/2,m.w*scale,m.d*scale);ctx.restore()}
- ctx.fillStyle='#292b26';ctx.font='10px Arial';ctx.textAlign='center';for(const z of data.zones){const a=P(z.center);ctx.fillText(z.label,...a,90)}
-}
-width.addEventListener('input',drawMap);depth.addEventListener('input',drawMap);
-sample.addEventListener('click',()=>{
+sample.addEventListener('click',async()=>{if(busy)return;reset();setBusy(true);stage(2,'Montando uma demonstração local, sem utilizar créditos de IA.');try{await nextPaint();
  const q=(u,v)=>({u,v}),outline=[q(0,0),q(.64,0),q(1,.3),q(1,1),q(.4,1),q(.4,.72),q(0,.72)];
  const wall=(a,b,kind='interior')=>({from:a,to:b,kind,thickness_m:.15});
  const walls=outline.map((p,i)=>wall(p,outline[(i+1)%outline.length],'exterior'));
  walls.push(wall(q(.4,0),q(.4,.30)),wall(q(.4,.43),q(.4,.72)),wall(q(.4,.6),q(.75,.6)),wall(q(.86,.6),q(1,.6)));
- reset();showResult({version:2,width_m:12,depth_m:10,scale_source:'estimada',outline,walls,zones:[{label:'Reservado',center:q(.2,.35)},{label:'Salão',center:q(.74,.33)},{label:'Bar',center:q(.73,.83)}],objects:[{model_id:0,u:.18,v:.14,rotation_deg:0},{model_id:4,u:.65,v:.39,rotation_deg:0},{model_id:6,u:.72,v:.84,rotation_deg:0}],warnings:['Exemplo fictício: contorno diagonal, divisórias e vãos. Nenhum crédito consumido.']},'Demonstração sem IA');
- applyScene();
+ acceptScene({version:2,width_m:12,depth_m:10,scale_source:'estimada',outline,walls,zones:[{label:'Reservado',center:q(.2,.35)},{label:'Salão',center:q(.74,.33)},{label:'Bar',center:q(.73,.83)}],objects:[{model_id:0,u:.18,v:.14,rotation_deg:0},{model_id:4,u:.65,v:.39,rotation_deg:0},{model_id:6,u:.72,v:.84,rotation_deg:0}],warnings:['Exemplo fictício: contorno diagonal, divisórias e vãos. Nenhum crédito consumido.']});
+ const notice=applyScene();await revealScene();notify(notice);
+ }catch(e){message(e.message||'Não foi possível montar a demonstração.')}finally{setBusy(false);if(dialog.open)sample.focus({preventScroll:true})}
 });
 function applyScene(){
  if(!data)return;
@@ -97,8 +99,7 @@ function applyScene(){
   closeObjectControls();const r=rooms[room];r.w=round2(w);r.d=round2(d);r.decor=false;r.window=false;r.plan=plan;r.planTall=false;if(sourceImage&&plan.image_bounds)planReferenceImages.set(plan,sourceImage);
   items=pieces.map(o=>makeItem(o.m,o.c,o.x,o.z,o.a));selected=0;cachedRoom=-1;setView('iso',true);syncRoomControls();refresh();
  });
- dialog.close();notify('Planta importada · '+plan.walls.length+' paredes · '+pieces.length+' peças');
+ return 'Ambiente criado · '+plan.walls.length+' paredes · '+pieces.length+' peças';
 }
-apply.addEventListener('click',()=>{if(!busy)try{applyScene()}catch(e){message(e.message)}});
 dialog.addEventListener('close',()=>{if(previewUrl){URL.revokeObjectURL(previewUrl);previewUrl=null;preview.hidden=true}});
 })();
